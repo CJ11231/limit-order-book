@@ -1,0 +1,1194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LOBSTER — Limit Order Book Engine</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:ital,wght@0,400;0,700;1,400&family=Syne:wght@400;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #080c10;
+    --surface: #0d1218;
+    --border: #1a2332;
+    --border-bright: #253347;
+    --bid: #00e676;
+    --ask: #ff3d57;
+    --bid-dim: rgba(0,230,118,0.08);
+    --ask-dim: rgba(255,61,87,0.08);
+    --bid-mid: rgba(0,230,118,0.18);
+    --ask-mid: rgba(255,61,87,0.18);
+    --text: #c8d8e8;
+    --text-dim: #4a6278;
+    --text-mid: #7a9bb5;
+    --accent: #00aaff;
+    --accent-dim: rgba(0,170,255,0.1);
+    --gold: #ffd166;
+    --white: #eef4fa;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Space Mono', monospace;
+    font-size: 13px;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* Scanline overlay */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0,0,0,0.03) 2px,
+      rgba(0,0,0,0.03) 4px
+    );
+    pointer-events: none;
+    z-index: 1000;
+  }
+
+  header {
+    border-bottom: 1px solid var(--border);
+    padding: 16px 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--surface);
+  }
+
+  .logo {
+    font-family: 'Syne', sans-serif;
+    font-weight: 800;
+    font-size: 20px;
+    letter-spacing: 0.12em;
+    color: var(--white);
+  }
+
+  .logo span { color: var(--accent); }
+
+  .header-meta {
+    display: flex;
+    gap: 28px;
+    align-items: center;
+  }
+
+  .ticker-strip {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+
+  .ticker-pill {
+    padding: 3px 10px;
+    border-radius: 3px;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    font-weight: 700;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: all 0.15s;
+  }
+
+  .ticker-pill.active {
+    background: var(--accent);
+    color: #000;
+    border-color: var(--accent);
+  }
+
+  .ticker-pill:not(.active) {
+    border-color: var(--border-bright);
+    color: var(--text-mid);
+  }
+
+  .ticker-pill:not(.active):hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .live-dot {
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    background: var(--bid);
+    box-shadow: 0 0 8px var(--bid);
+    animation: pulse 1.4s infinite;
+  }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+  }
+
+  .main-grid {
+    display: grid;
+    grid-template-columns: 340px 1fr 320px;
+    grid-template-rows: auto 1fr;
+    gap: 1px;
+    background: var(--border);
+    height: calc(100vh - 57px);
+  }
+
+  .panel {
+    background: var(--bg);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .panel-header {
+    padding: 10px 16px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+
+  .panel-title {
+    font-family: 'Syne', sans-serif;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.2em;
+    color: var(--text-dim);
+    text-transform: uppercase;
+  }
+
+  .panel-badge {
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 2px;
+    letter-spacing: 0.05em;
+  }
+
+  /* ─── ORDER BOOK ─────────────────────────────────── */
+  .book-panel {
+    grid-row: 1 / 3;
+  }
+
+  .book-content {
+    flex: 1;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .book-col-headers {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    padding: 6px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .book-col-headers span {
+    font-size: 10px;
+    color: var(--text-dim);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .book-col-headers span:last-child { text-align: right; }
+  .book-col-headers span:nth-child(2) { text-align: center; }
+
+  .asks-section, .bids-section {
+    flex: 1;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .asks-section { display: flex; flex-direction: column-reverse; }
+
+  .spread-bar {
+    padding: 8px 16px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+
+  .spread-label { font-size: 10px; color: var(--text-dim); letter-spacing: 0.1em; }
+
+  .mid-price {
+    font-family: 'Syne', sans-serif;
+    font-size: 18px;
+    font-weight: 800;
+    color: var(--white);
+    letter-spacing: 0.05em;
+  }
+
+  .spread-value {
+    font-size: 11px;
+    color: var(--gold);
+    letter-spacing: 0.05em;
+  }
+
+  .book-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    padding: 4px 16px;
+    position: relative;
+    cursor: default;
+    transition: background 0.1s;
+  }
+
+  .book-row:hover { background: rgba(255,255,255,0.03); }
+
+  .book-row .depth-bar {
+    position: absolute;
+    top: 0; bottom: 0;
+    opacity: 0.15;
+    transition: width 0.3s ease;
+  }
+
+  .ask-row .depth-bar { background: var(--ask); right: 0; }
+  .bid-row .depth-bar { background: var(--bid); right: 0; }
+
+  .book-row span { position: relative; z-index: 1; font-size: 12px; }
+  .book-row span:last-child { text-align: right; }
+  .book-row span:nth-child(2) { text-align: center; color: var(--text-mid); }
+
+  .ask-row .price { color: var(--ask); }
+  .bid-row .price { color: var(--bid); }
+
+  /* ─── MIDDLE COLUMN ──────────────────────────────── */
+  .center-col {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    background: var(--border);
+  }
+
+  /* Stats row */
+  .stats-row {
+    background: var(--bg);
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 1px;
+    background: var(--border);
+    flex-shrink: 0;
+  }
+
+  .stat-card {
+    background: var(--bg);
+    padding: 12px 16px;
+  }
+
+  .stat-label {
+    font-size: 9px;
+    color: var(--text-dim);
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+
+  .stat-value {
+    font-family: 'Syne', sans-serif;
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--white);
+  }
+
+  .stat-value.up { color: var(--bid); }
+  .stat-value.down { color: var(--ask); }
+
+  /* Order form */
+  .order-form-panel {
+    background: var(--bg);
+    padding: 16px;
+    flex-shrink: 0;
+  }
+
+  .order-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1px;
+    background: var(--border);
+    border-radius: 4px;
+    overflow: hidden;
+    margin-bottom: 14px;
+  }
+
+  .order-tab {
+    padding: 8px;
+    text-align: center;
+    font-family: 'Syne', sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    cursor: pointer;
+    border: none;
+    transition: all 0.15s;
+    background: var(--surface);
+    color: var(--text-dim);
+  }
+
+  .order-tab.buy.active { background: var(--bid); color: #000; }
+  .order-tab.sell.active { background: var(--ask); color: #fff; }
+  .order-tab:not(.active):hover { color: var(--text); background: var(--border-bright); }
+
+  .form-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .form-group { display: flex; flex-direction: column; gap: 4px; }
+  .form-group.full { grid-column: 1 / -1; }
+
+  label {
+    font-size: 9px;
+    color: var(--text-dim);
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+  }
+
+  input[type="number"], select {
+    background: var(--surface);
+    border: 1px solid var(--border-bright);
+    border-radius: 3px;
+    color: var(--text);
+    font-family: 'Space Mono', monospace;
+    font-size: 13px;
+    padding: 7px 10px;
+    width: 100%;
+    outline: none;
+    transition: border-color 0.15s;
+    -moz-appearance: textfield;
+  }
+
+  input[type="number"]::-webkit-outer-spin-button,
+  input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; }
+
+  input[type="number"]:focus, select:focus {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+  }
+
+  select option { background: var(--surface); }
+
+  .submit-btn {
+    width: 100%;
+    padding: 10px;
+    border: none;
+    border-radius: 3px;
+    font-family: 'Syne', sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    cursor: pointer;
+    transition: all 0.15s;
+    margin-top: 4px;
+  }
+
+  .submit-btn.buy { background: var(--bid); color: #000; }
+  .submit-btn.buy:hover { background: #00ff8a; box-shadow: 0 0 20px rgba(0,230,118,0.4); }
+  .submit-btn.sell { background: var(--ask); color: #fff; }
+  .submit-btn.sell:hover { background: #ff1a35; box-shadow: 0 0 20px rgba(255,61,87,0.4); }
+
+  /* Depth chart */
+  .depth-chart-panel {
+    background: var(--bg);
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  #depthCanvas {
+    flex: 1;
+    width: 100%;
+    display: block;
+  }
+
+  /* ─── TRADE LOG ──────────────────────────────────── */
+  .log-panel {
+    grid-column: 3;
+    grid-row: 1 / 3;
+  }
+
+  .log-content {
+    flex: 1;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-bright) transparent;
+  }
+
+  .log-entry {
+    display: grid;
+    grid-template-columns: 55px 1fr 70px 55px;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--border);
+    animation: fadeSlide 0.3s ease;
+    align-items: center;
+    gap: 4px;
+  }
+
+  @keyframes fadeSlide {
+    from { opacity: 0; transform: translateX(10px); background: rgba(255,255,255,0.05); }
+    to   { opacity: 1; transform: translateX(0); }
+  }
+
+  .log-time { font-size: 10px; color: var(--text-dim); }
+  .log-side { font-size: 11px; font-weight: 700; letter-spacing: 0.05em; }
+  .log-side.buy { color: var(--bid); }
+  .log-side.sell { color: var(--ask); }
+  .log-price { font-size: 12px; text-align: right; }
+  .log-qty { font-size: 11px; color: var(--text-mid); text-align: right; }
+
+  .log-match {
+    grid-column: 1 / -1;
+    font-size: 10px;
+    color: var(--gold);
+    padding: 2px 0;
+    letter-spacing: 0.05em;
+  }
+
+  /* Open orders */
+  .orders-panel {
+    background: var(--bg);
+    flex-shrink: 0;
+  }
+
+  .open-order-row {
+    display: grid;
+    grid-template-columns: 50px 55px 60px 60px 1fr 28px;
+    padding: 5px 14px;
+    border-bottom: 1px solid var(--border);
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    animation: fadeSlide 0.3s ease;
+  }
+
+  .open-order-row span:nth-child(1) { font-size: 10px; color: var(--text-dim); }
+  .open-order-row span:nth-child(2) { font-weight: 700; }
+  .open-order-row span.buy { color: var(--bid); }
+  .open-order-row span.sell { color: var(--ask); }
+
+  .cancel-btn {
+    background: none;
+    border: 1px solid var(--border-bright);
+    color: var(--text-dim);
+    width: 20px; height: 20px;
+    border-radius: 2px;
+    cursor: pointer;
+    font-size: 12px;
+    display: flex; align-items: center; justify-content: center;
+    transition: all 0.15s;
+    font-family: monospace;
+  }
+
+  .cancel-btn:hover { border-color: var(--ask); color: var(--ask); }
+
+  .empty-state {
+    padding: 20px 16px;
+    font-size: 11px;
+    color: var(--text-dim);
+    text-align: center;
+    letter-spacing: 0.05em;
+  }
+
+  .flash-green { animation: flashGreen 0.4s ease; }
+  .flash-red   { animation: flashRed   0.4s ease; }
+
+  @keyframes flashGreen {
+    0%   { background: rgba(0,230,118,0.2); }
+    100% { background: transparent; }
+  }
+  @keyframes flashRed {
+    0%   { background: rgba(255,61,87,0.2); }
+    100% { background: transparent; }
+  }
+
+  .scrollbar-none { scrollbar-width: none; }
+</style>
+</head>
+<body>
+
+<header>
+  <div style="display:flex;align-items:center;gap:16px">
+    <div class="logo">LOB<span>STER</span></div>
+    <div style="font-size:10px;color:var(--text-dim);letter-spacing:0.1em">LIMIT ORDER BOOK ENGINE</div>
+  </div>
+  <div class="header-meta">
+    <div class="ticker-strip" id="tickerStrip">
+      <div class="ticker-pill active" onclick="switchTicker('ETHU')">ETHU</div>
+      <div class="ticker-pill" onclick="switchTicker('BTCZ')">BTCZ</div>
+      <div class="ticker-pill" onclick="switchTicker('GOLZ')">GOLZ</div>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px">
+      <div class="live-dot"></div>
+      <span style="font-size:10px;color:var(--text-mid);letter-spacing:0.1em">LIVE</span>
+    </div>
+  </div>
+</header>
+
+<div class="main-grid">
+
+  <!-- ── ORDER BOOK ── -->
+  <div class="panel book-panel">
+    <div class="panel-header">
+      <span class="panel-title">Order Book</span>
+      <span class="panel-badge" style="color:var(--text-mid);background:var(--surface);border:1px solid var(--border)">L2</span>
+    </div>
+    <div class="book-col-headers">
+      <span>PRICE</span>
+      <span>SIZE</span>
+      <span>TOTAL</span>
+    </div>
+    <div class="book-content">
+      <div class="asks-section scrollbar-none" id="asksSection"></div>
+      <div class="spread-bar">
+        <span class="spread-label">SPREAD</span>
+        <span class="mid-price" id="midPrice">—</span>
+        <span class="spread-value" id="spreadValue">—</span>
+      </div>
+      <div class="bids-section scrollbar-none" id="bidsSection"></div>
+    </div>
+  </div>
+
+  <!-- ── CENTER COLUMN ── -->
+  <div class="center-col">
+
+    <!-- Stats -->
+    <div class="stats-row">
+      <div class="stat-card">
+        <div class="stat-label">Last Trade</div>
+        <div class="stat-value" id="statLast">—</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">24h Volume</div>
+        <div class="stat-value" id="statVol">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Trades</div>
+        <div class="stat-value" id="statTrades">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Best Bid/Ask</div>
+        <div class="stat-value" id="statBBO" style="font-size:12px">—</div>
+      </div>
+    </div>
+
+    <!-- Order form -->
+    <div class="order-form-panel">
+      <div class="order-tabs">
+        <button class="order-tab buy active" id="tabBuy" onclick="setTab('buy')">BUY</button>
+        <button class="order-tab sell" id="tabSell" onclick="setTab('sell')">SELL</button>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Order Type</label>
+          <select id="orderType" onchange="onTypeChange()">
+            <option value="limit">Limit</option>
+            <option value="market">Market</option>
+          </select>
+        </div>
+        <div class="form-group" id="priceGroup">
+          <label>Price</label>
+          <input type="number" id="priceInput" value="100" min="0.01" step="0.01">
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group full">
+          <label>Quantity</label>
+          <input type="number" id="qtyInput" value="10" min="1" step="1">
+        </div>
+      </div>
+      <button class="submit-btn buy" id="submitBtn" onclick="submitOrder()">PLACE BUY ORDER</button>
+    </div>
+
+    <!-- Depth chart -->
+    <div class="depth-chart-panel panel">
+      <div class="panel-header">
+        <span class="panel-title">Cumulative Depth</span>
+        <span id="depthMid" style="font-size:11px;color:var(--text-mid)"></span>
+      </div>
+      <canvas id="depthCanvas"></canvas>
+    </div>
+
+    <!-- Open orders -->
+    <div class="orders-panel panel">
+      <div class="panel-header">
+        <span class="panel-title">Open Orders</span>
+        <span id="openCount" style="font-size:11px;color:var(--text-mid)">0</span>
+      </div>
+      <div id="openOrdersList" style="max-height:140px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border-bright) transparent">
+        <div class="empty-state">No open orders</div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ── TRADE LOG ── -->
+  <div class="panel log-panel">
+    <div class="panel-header">
+      <span class="panel-title">Trade Log</span>
+      <span id="logCount" style="font-size:11px;color:var(--text-mid)">0 executions</span>
+    </div>
+    <div class="log-content" id="tradeLog">
+      <div class="empty-state">Awaiting first trade...</div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════
+//  ORDER BOOK ENGINE
+// ═══════════════════════════════════════════════════
+
+class OrderBook {
+  constructor(ticker, midRef) {
+    this.ticker = ticker;
+    this.bids = new Map(); // price -> {price, totalQty, orders:[{id,qty,ts}]}
+    this.asks = new Map();
+    this.orderIndex = new Map(); // orderId -> {side, price}
+    this.nextId = 1;
+    this.trades = [];
+    this.volume24h = 0;
+    this.lastPrice = null;
+    this.lastDir = null;
+    // Seed with realistic market
+    this._seed(midRef);
+  }
+
+  _seed(mid) {
+    // Seed asks (ascending from mid+0.5)
+    for (let i = 1; i <= 12; i++) {
+      const price = +(mid + i * 0.5).toFixed(2);
+      const qty = Math.floor(Math.random() * 80 + 20);
+      this._addPassive('ask', price, qty);
+    }
+    // Seed bids (descending from mid-0.5)
+    for (let i = 1; i <= 12; i++) {
+      const price = +(mid - i * 0.5).toFixed(2);
+      const qty = Math.floor(Math.random() * 80 + 20);
+      this._addPassive('bid', price, qty);
+    }
+  }
+
+  _addPassive(side, price, qty) {
+    const book = side === 'bid' ? this.bids : this.asks;
+    const id = 'seed-' + this.nextId++;
+    if (!book.has(price)) book.set(price, { price, totalQty: 0, orders: [] });
+    const level = book.get(price);
+    level.totalQty += qty;
+    level.orders.push({ id, qty, ts: Date.now() });
+    this.orderIndex.set(id, { side, price });
+  }
+
+  getBestBid() {
+    if (this.bids.size === 0) return null;
+    return Math.max(...this.bids.keys());
+  }
+
+  getBestAsk() {
+    if (this.asks.size === 0) return null;
+    return Math.min(...this.asks.keys());
+  }
+
+  getMid() {
+    const b = this.getBestBid(), a = this.getBestAsk();
+    if (b && a) return +((b + a) / 2).toFixed(2);
+    return b || a || 100;
+  }
+
+  getSpread() {
+    const b = this.getBestBid(), a = this.getBestAsk();
+    if (b && a) return +(a - b).toFixed(2);
+    return null;
+  }
+
+  // Returns {id, fills:[{price,qty,matchedId}], remaining}
+  submitLimit(side, price, qty) {
+    const id = 'U' + String(this.nextId++).padStart(4, '0');
+    let remaining = qty;
+    const fills = [];
+
+    const oppSide = side === 'buy' ? 'ask' : 'bid';
+    const oppBook = side === 'buy' ? this.asks : this.bids;
+
+    // Match loop
+    while (remaining > 0) {
+      const best = side === 'buy' ? this.getBestAsk() : this.getBestBid();
+      if (!best) break;
+      if (side === 'buy'  && best > price) break;
+      if (side === 'sell' && best < price) break;
+
+      const level = oppBook.get(best);
+      while (level.orders.length > 0 && remaining > 0) {
+        const resting = level.orders[0];
+        const fill = Math.min(remaining, resting.qty);
+        remaining -= fill;
+        resting.qty -= fill;
+        level.totalQty -= fill;
+
+        fills.push({ price: best, qty: fill, matchedId: resting.id });
+        this._recordTrade(side === 'buy' ? 'buy' : 'sell', best, fill);
+
+        if (resting.qty === 0) {
+          level.orders.shift();
+          this.orderIndex.delete(resting.id);
+        }
+      }
+      if (level.totalQty === 0) oppBook.delete(best);
+    }
+
+    // Rest remaining on book
+    if (remaining > 0) {
+      const book = side === 'bid' ? this.bids : this.asks;
+      if (!book.has(price)) book.set(price, { price, totalQty: 0, orders: [] });
+      const level = book.get(price);
+      level.totalQty += remaining;
+      level.orders.push({ id, qty: remaining, ts: Date.now() });
+      this.orderIndex.set(id, { side: side === 'buy' ? 'bid' : 'ask', price });
+    }
+
+    return { id, fills, remaining };
+  }
+
+  submitMarket(side, qty) {
+    const oppBook = side === 'buy' ? this.asks : this.bids;
+    let remaining = qty;
+    const fills = [];
+
+    while (remaining > 0) {
+      const best = side === 'buy' ? this.getBestAsk() : this.getBestBid();
+      if (!best) break;
+
+      const level = oppBook.get(best);
+      while (level.orders.length > 0 && remaining > 0) {
+        const resting = level.orders[0];
+        const fill = Math.min(remaining, resting.qty);
+        remaining -= fill;
+        resting.qty -= fill;
+        level.totalQty -= fill;
+        fills.push({ price: best, qty: fill });
+        this._recordTrade(side, best, fill);
+        if (resting.qty === 0) { level.orders.shift(); this.orderIndex.delete(resting.id); }
+      }
+      if (level.totalQty === 0) oppBook.delete(best);
+    }
+    return { fills, remaining };
+  }
+
+  cancelOrder(id) {
+    const info = this.orderIndex.get(id);
+    if (!info) return false;
+    const book = info.side === 'bid' ? this.bids : this.asks;
+    const level = book.get(info.price);
+    if (!level) return false;
+    const idx = level.orders.findIndex(o => o.id === id);
+    if (idx === -1) return false;
+    const [removed] = level.orders.splice(idx, 1);
+    level.totalQty -= removed.qty;
+    if (level.totalQty === 0) book.delete(info.price);
+    this.orderIndex.delete(id);
+    return true;
+  }
+
+  _recordTrade(side, price, qty) {
+    const prev = this.lastPrice;
+    this.lastDir = prev ? (price > prev ? 'up' : price < prev ? 'down' : 'flat') : 'flat';
+    this.lastPrice = price;
+    this.volume24h += qty;
+    this.trades.unshift({ side, price, qty, ts: Date.now() });
+    if (this.trades.length > 200) this.trades.pop();
+  }
+
+  getSortedAsks(n = 14) {
+    return [...this.asks.entries()].sort((a, b) => a[0] - b[0]).slice(0, n)
+      .map(([p, l]) => ({ price: p, qty: l.totalQty }));
+  }
+
+  getSortedBids(n = 14) {
+    return [...this.bids.entries()].sort((a, b) => b[0] - a[0]).slice(0, n)
+      .map(([p, l]) => ({ price: p, qty: l.totalQty }));
+  }
+
+  getUserOrders() {
+    const result = [];
+    for (const [id, info] of this.orderIndex) {
+      if (!id.startsWith('seed-')) {
+        const book = info.side === 'bid' ? this.bids : this.asks;
+        const level = book.get(info.price);
+        if (level) {
+          const order = level.orders.find(o => o.id === id);
+          if (order) result.push({ id, side: info.side, price: info.price, qty: order.qty, ts: order.ts });
+        }
+      }
+    }
+    return result.sort((a, b) => b.ts - a.ts);
+  }
+}
+
+// ═══════════════════════════════════════════════════
+//  STATE
+// ═══════════════════════════════════════════════════
+
+const TICKERS = {
+  ETHU: { mid: 3482, name: 'ETH Unified' },
+  BTCZ: { mid: 67200, name: 'BTC Zurich' },
+  GOLZ: { mid: 2185, name: 'Gold Zurich' },
+};
+
+let currentTicker = 'ETHU';
+let books = {};
+let activeTab = 'buy';
+let execCount = 0;
+
+for (const [t, cfg] of Object.entries(TICKERS)) {
+  books[t] = new OrderBook(t, cfg.mid);
+}
+
+function book() { return books[currentTicker]; }
+
+// ═══════════════════════════════════════════════════
+//  UI CONTROLS
+// ═══════════════════════════════════════════════════
+
+function switchTicker(t) {
+  currentTicker = t;
+  document.querySelectorAll('.ticker-pill').forEach(p => {
+    p.classList.toggle('active', p.textContent === t);
+  });
+  render();
+}
+
+function setTab(side) {
+  activeTab = side;
+  document.getElementById('tabBuy').classList.toggle('active', side === 'buy');
+  document.getElementById('tabSell').classList.toggle('active', side === 'sell');
+  const btn = document.getElementById('submitBtn');
+  btn.className = `submit-btn ${side}`;
+  btn.textContent = `PLACE ${side.toUpperCase()} ORDER`;
+}
+
+function onTypeChange() {
+  const isMarket = document.getElementById('orderType').value === 'market';
+  document.getElementById('priceGroup').style.opacity = isMarket ? '0.35' : '1';
+  document.getElementById('priceInput').disabled = isMarket;
+}
+
+function submitOrder() {
+  const type = document.getElementById('orderType').value;
+  const price = parseFloat(document.getElementById('priceInput').value);
+  const qty = parseInt(document.getElementById('qtyInput').value);
+  if (!qty || qty <= 0) return;
+
+  let result;
+  if (type === 'market') {
+    result = book().submitMarket(activeTab, qty);
+  } else {
+    if (!price || price <= 0) return;
+    result = book().submitLimit(activeTab, price, qty);
+  }
+
+  // Log executions
+  if (result.fills && result.fills.length > 0) {
+    const totalFilled = result.fills.reduce((s, f) => s + f.qty, 0);
+    const avgPrice = (result.fills.reduce((s, f) => s + f.price * f.qty, 0) / totalFilled).toFixed(2);
+    addTradeLogEntry('MATCH', activeTab, avgPrice, totalFilled);
+  }
+  if (result.remaining > 0 && type === 'limit') {
+    addTradeLogEntry('REST', activeTab, price, result.remaining);
+  }
+
+  render();
+}
+
+function cancelOrder(id) {
+  book().cancelOrder(id);
+  render();
+}
+
+// ═══════════════════════════════════════════════════
+//  TRADE LOG
+// ═══════════════════════════════════════════════════
+
+function addTradeLogEntry(type, side, price, qty) {
+  execCount++;
+  const log = document.getElementById('tradeLog');
+  const empty = log.querySelector('.empty-state');
+  if (empty) empty.remove();
+
+  const now = new Date();
+  const ts = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
+
+  const el = document.createElement('div');
+  if (type === 'MATCH') {
+    el.className = 'log-entry';
+    el.innerHTML = `
+      <span class="log-time">${ts}</span>
+      <span class="log-side ${side}">${side.toUpperCase()}</span>
+      <span class="log-price" style="color:${side==='buy'?'var(--bid)':'var(--ask)'}">${parseFloat(price).toFixed(2)}</span>
+      <span class="log-qty">${qty}</span>
+    `;
+    // Add match indicator
+    const match = document.createElement('div');
+    match.className = 'log-entry';
+    match.innerHTML = `<span class="log-match" style="grid-column:1/-1">⚡ EXECUTED ${qty} @ ${parseFloat(price).toFixed(2)}</span>`;
+    log.insertBefore(match, log.firstChild);
+  } else {
+    el.className = 'log-entry';
+    el.innerHTML = `
+      <span class="log-time">${ts}</span>
+      <span class="log-side ${side}">${side.toUpperCase()}</span>
+      <span class="log-price" style="color:var(--text-mid)">${parseFloat(price).toFixed(2)}</span>
+      <span class="log-qty">+${qty}</span>
+    `;
+  }
+  log.insertBefore(el, log.firstChild);
+  document.getElementById('logCount').textContent = execCount + ' executions';
+}
+
+// ═══════════════════════════════════════════════════
+//  RENDER
+// ═══════════════════════════════════════════════════
+
+function render() {
+  const b = book();
+  const asks = b.getSortedAsks(14);
+  const bids = b.getSortedBids(14);
+
+  // Max qty for depth bar scaling
+  const allQtys = [...asks, ...bids].map(l => l.qty);
+  const maxQty = Math.max(...allQtys, 1);
+
+  // Cumulative totals
+  let askCum = 0, bidCum = 0;
+  const askLevels = asks.map(l => { askCum += l.qty; return { ...l, cum: askCum }; });
+  const bidLevels = bids.map(l => { bidCum += l.qty; return { ...l, cum: bidCum }; });
+  const maxCum = Math.max(askCum, bidCum, 1);
+
+  // Render asks (reversed — lowest ask at bottom)
+  const asksEl = document.getElementById('asksSection');
+  asksEl.innerHTML = '';
+  [...askLevels].reverse().forEach(l => {
+    const row = document.createElement('div');
+    row.className = 'book-row ask-row';
+    const barW = (l.qty / maxQty * 100).toFixed(1);
+    row.innerHTML = `
+      <div class="depth-bar" style="width:${barW}%"></div>
+      <span class="price">${l.price.toFixed(2)}</span>
+      <span>${l.qty}</span>
+      <span style="color:var(--text-mid)">${l.cum}</span>
+    `;
+    asksEl.appendChild(row);
+  });
+
+  // Render bids
+  const bidsEl = document.getElementById('bidsSection');
+  bidsEl.innerHTML = '';
+  bidLevels.forEach(l => {
+    const row = document.createElement('div');
+    row.className = 'book-row bid-row';
+    const barW = (l.qty / maxQty * 100).toFixed(1);
+    row.innerHTML = `
+      <div class="depth-bar" style="width:${barW}%"></div>
+      <span class="price">${l.price.toFixed(2)}</span>
+      <span>${l.qty}</span>
+      <span style="color:var(--text-mid)">${l.cum}</span>
+    `;
+    bidsEl.appendChild(row);
+  });
+
+  // Spread bar
+  const mid = b.getMid();
+  const spread = b.getSpread();
+  document.getElementById('midPrice').textContent = mid.toFixed(2);
+  document.getElementById('spreadValue').textContent = spread ? `Δ ${spread.toFixed(2)}` : '—';
+
+  // Stats
+  const lastEl = document.getElementById('statLast');
+  if (b.lastPrice) {
+    lastEl.textContent = b.lastPrice.toFixed(2);
+    lastEl.className = 'stat-value ' + (b.lastDir === 'up' ? 'up' : b.lastDir === 'down' ? 'down' : '');
+  }
+  document.getElementById('statVol').textContent = b.volume24h.toLocaleString();
+  document.getElementById('statTrades').textContent = b.trades.length;
+
+  const bb = b.getBestBid(), ba = b.getBestAsk();
+  document.getElementById('statBBO').textContent =
+    (bb ? bb.toFixed(2) : '—') + ' / ' + (ba ? ba.toFixed(2) : '—');
+
+  // Open orders
+  const userOrders = b.getUserOrders();
+  const openEl = document.getElementById('openOrdersList');
+  document.getElementById('openCount').textContent = userOrders.length;
+  if (userOrders.length === 0) {
+    openEl.innerHTML = '<div class="empty-state">No open orders</div>';
+  } else {
+    openEl.innerHTML = '';
+    userOrders.forEach(o => {
+      const row = document.createElement('div');
+      row.className = 'open-order-row';
+      row.innerHTML = `
+        <span>${o.id}</span>
+        <span class="${o.side}">${o.side.toUpperCase()}</span>
+        <span>${o.price.toFixed(2)}</span>
+        <span style="color:var(--text-mid)">${o.qty}</span>
+        <span></span>
+        <button class="cancel-btn" onclick="cancelOrder('${o.id}')" title="Cancel">×</button>
+      `;
+      openEl.appendChild(row);
+    });
+  }
+
+  // Depth chart
+  drawDepth(askLevels, bidLevels, maxCum, mid);
+}
+
+// ═══════════════════════════════════════════════════
+//  DEPTH CHART
+// ═══════════════════════════════════════════════════
+
+function drawDepth(askLevels, bidLevels, maxCum, mid) {
+  const canvas = document.getElementById('depthCanvas');
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = rect.width * devicePixelRatio;
+  canvas.height = rect.height * devicePixelRatio;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  const W = rect.width, H = rect.height;
+
+  ctx.clearRect(0, 0, W, H);
+
+  if (askLevels.length === 0 && bidLevels.length === 0) return;
+
+  const pad = { t: 12, b: 22, l: 10, r: 10 };
+  const cw = W - pad.l - pad.r;
+  const ch = H - pad.t - pad.b;
+
+  // Price range
+  const allPrices = [...askLevels.map(l=>l.price), ...bidLevels.map(l=>l.price)];
+  const minP = Math.min(...allPrices);
+  const maxP = Math.max(...allPrices);
+  const range = maxP - minP || 1;
+
+  const px = p => pad.l + ((p - minP) / range) * cw;
+  const py = c => pad.t + ch - (c / maxCum) * ch;
+
+  // Draw bid area
+  if (bidLevels.length > 0) {
+    const sortedBids = [...bidLevels].sort((a,b) => a.price - b.price);
+    ctx.beginPath();
+    ctx.moveTo(px(sortedBids[0].price), pad.t + ch);
+    sortedBids.forEach(l => { ctx.lineTo(px(l.price), py(l.cum)); });
+    ctx.lineTo(px(sortedBids[sortedBids.length-1].price), pad.t + ch);
+    ctx.closePath();
+    const bidGrad = ctx.createLinearGradient(0, pad.t, 0, pad.t + ch);
+    bidGrad.addColorStop(0, 'rgba(0,230,118,0.35)');
+    bidGrad.addColorStop(1, 'rgba(0,230,118,0.03)');
+    ctx.fillStyle = bidGrad;
+    ctx.fill();
+    ctx.beginPath();
+    sortedBids.forEach((l,i) => i===0 ? ctx.moveTo(px(l.price),py(l.cum)) : ctx.lineTo(px(l.price),py(l.cum)));
+    ctx.strokeStyle = 'rgba(0,230,118,0.8)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  // Draw ask area
+  if (askLevels.length > 0) {
+    const sortedAsks = [...askLevels].sort((a,b) => a.price - b.price);
+    ctx.beginPath();
+    ctx.moveTo(px(sortedAsks[0].price), pad.t + ch);
+    sortedAsks.forEach(l => { ctx.lineTo(px(l.price), py(l.cum)); });
+    ctx.lineTo(px(sortedAsks[sortedAsks.length-1].price), pad.t + ch);
+    ctx.closePath();
+    const askGrad = ctx.createLinearGradient(0, pad.t, 0, pad.t + ch);
+    askGrad.addColorStop(0, 'rgba(255,61,87,0.35)');
+    askGrad.addColorStop(1, 'rgba(255,61,87,0.03)');
+    ctx.fillStyle = askGrad;
+    ctx.fill();
+    ctx.beginPath();
+    sortedAsks.forEach((l,i) => i===0 ? ctx.moveTo(px(l.price),py(l.cum)) : ctx.lineTo(px(l.price),py(l.cum)));
+    ctx.strokeStyle = 'rgba(255,61,87,0.8)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  // Mid price line
+  ctx.beginPath();
+  ctx.moveTo(px(mid), pad.t);
+  ctx.lineTo(px(mid), pad.t + ch);
+  ctx.strokeStyle = 'rgba(255,209,102,0.5)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 4]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Price labels
+  ctx.font = `9px Space Mono, monospace`;
+  ctx.fillStyle = 'rgba(74,98,120,0.9)';
+  ctx.textAlign = 'center';
+  const labelPrices = [minP, mid, maxP];
+  labelPrices.forEach(p => {
+    ctx.fillText(p.toFixed(1), px(p), pad.t + ch + 14);
+  });
+  document.getElementById('depthMid').textContent = `mid ${mid.toFixed(2)}`;
+}
+
+// ═══════════════════════════════════════════════════
+//  MARKET SIMULATION (passive flow)
+// ═══════════════════════════════════════════════════
+
+function simulateTick() {
+  const b = book();
+  const roll = Math.random();
+
+  if (roll < 0.4) {
+    // Passive order arrives
+    const side = Math.random() < 0.5 ? 'bid' : 'ask';
+    const mid = b.getMid();
+    const offset = (Math.random() * 3 + 0.5) * (side === 'bid' ? -1 : 1);
+    const price = +(mid + offset).toFixed(2);
+    const qty = Math.floor(Math.random() * 40 + 5);
+    b._addPassive(side, price, qty);
+  } else if (roll < 0.55) {
+    // Small market order hits best level
+    const side = Math.random() < 0.5 ? 'buy' : 'sell';
+    const qty = Math.floor(Math.random() * 15 + 3);
+    b.submitMarket(side, qty);
+  } else if (roll < 0.65) {
+    // Cancel a random passive order
+    const allIds = [...b.orderIndex.keys()].filter(id => id.startsWith('seed-') || id.startsWith('U'));
+    if (allIds.length > 5) {
+      const rid = allIds[Math.floor(Math.random() * allIds.length)];
+      b.cancelOrder(rid);
+    }
+  }
+  render();
+}
+
+// ═══════════════════════════════════════════════════
+//  INIT
+// ═══════════════════════════════════════════════════
+
+// Seed initial price input from mid
+document.getElementById('priceInput').value = TICKERS[currentTicker].mid;
+
+render();
+
+// Simulation tick
+setInterval(simulateTick, 800);
+
+// Resize handling
+window.addEventListener('resize', () => render());
+</script>
+</body>
+</html>
