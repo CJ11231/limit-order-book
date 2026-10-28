@@ -749,7 +749,7 @@ class OrderBook {
 
     // Rest remaining on book
     if (remaining > 0) {
-      const book = side === 'bid' ? this.bids : this.asks;
+      const book = side === 'buy' ? this.bids : this.asks;
       if (!book.has(price)) book.set(price, { price, totalQty: 0, orders: [] });
       const level = book.get(price);
       level.totalQty += remaining;
